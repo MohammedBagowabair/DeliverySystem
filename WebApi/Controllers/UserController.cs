@@ -3,6 +3,7 @@ using Application.DTO.CustomerDtos;
 using Application.DTO.DriverDtos;
 using Application.DTO.UserDtos;
 using Application.Interfaces;
+using WebApi.Helpers;
 using Application.Models;
 using AutoMapper;
 using Domain.Common.Models;
@@ -197,7 +198,7 @@ namespace WebApi.Controllers
         {
             try
             {
-                var result = await _service.Delete(id);
+                var result = await _service.Delete(id, StaffAccessHelper.GetUserId(User));
                 return new ApiResultModel<bool>(result);
             }
             catch (DeliveryCoreException ex)
@@ -269,6 +270,25 @@ namespace WebApi.Controllers
             }
         }
 
+
+        [HttpPut("{id:int}/password")]
+        [Authorize(Roles = AppPermissions.AdminOnly)]
+        public async Task<ApiResultModel<bool>> SetPasswordAsync(int id, [FromBody] AdminSetPasswordDto dto)
+        {
+            try
+            {
+                await _service.SetPasswordAsync(id, dto);
+                return new ApiResultModel<bool>(true);
+            }
+            catch (DeliveryCoreException ex)
+            {
+                return new ApiResultModel<bool>(ex.Code, ex.Message, false);
+            }
+            catch (Exception)
+            {
+                return new ApiResultModel<bool>(ErrorCodes.SYS_UNKNOWN_ERROR_CODE, ErrorCodes.SYS_UNKNOWN_ERROR_MESSAGE, false);
+            }
+        }
 
         [HttpPost("change-password")]
         [Authorize]

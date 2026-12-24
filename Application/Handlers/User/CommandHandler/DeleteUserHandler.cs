@@ -10,11 +10,11 @@ using System.Threading.Tasks;
 
 namespace Application.Handlers.User.CommandHandler
 {
-    public class DeleteUserHandler(ICustomerService _customerService) : IRequestHandler<DeleteUserCommand, bool>
+    public class DeleteUserHandler(IUserService _userService) : IRequestHandler<DeleteUserCommand, bool>
     {
         public async Task<bool> Handle(DeleteUserCommand request, CancellationToken cancellationToken)
         {
-            return await _customerService.Delete(request.Id);
+            return await _userService.Delete(request.Id, request.CurrentUserId);
         }
     }
 }

@@ -4,6 +4,8 @@
     <TargetFramework>net8.0</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- Old publish output inside the project must not be published again -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);_out_clean/**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>

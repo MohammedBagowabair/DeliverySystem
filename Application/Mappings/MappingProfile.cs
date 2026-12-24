@@ -18,8 +18,15 @@ namespace Application.Mappings
             CreateMap<BaseEntity, BaseEntityDTO>().ReverseMap();
             CreateMap<Person, PersonDTO>().ReverseMap();
 
-            CreateMap<Driver, DriverDTO>().ReverseMap();
-            CreateMap<Customer, CustomerDTO>().ReverseMap();
+            // Ignored on purpose: AutoMapper would otherwise fill OrdersCount from the unloaded Orders list (0).
+            CreateMap<Driver, DriverDTO>()
+                .ForMember(d => d.OrdersCount, o => o.Ignore())
+                .ForMember(d => d.OrdersRank, o => o.Ignore())
+                .ReverseMap();
+            CreateMap<Customer, CustomerDTO>()
+                .ForMember(d => d.OrdersCount, o => o.Ignore())
+                .ForMember(d => d.OrdersRank, o => o.Ignore())
+                .ReverseMap();
 
             CreateMap<Customer, CreateUpdateCustomerDTO>().ReverseMap();
             CreateMap<Driver, CreateUpdateDriverDTO>().ReverseMap();
@@ -92,7 +99,7 @@ namespace Application.Mappings
             return new PagedList<TDestination>(
                 source.TotalCount,
                 mappedEntities,
-                source.CurrentPage,
+                source.Page,
                 source.PageSize);
         }
     }

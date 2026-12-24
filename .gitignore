@@ -364,3 +364,6 @@ FodyWeavers.xsd
 
 # Local dev secrets (MySQL password, etc.)
 **/appsettings.Development.local.json
+
+# Local build output
+_out_clean*/

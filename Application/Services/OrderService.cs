@@ -88,10 +88,21 @@ namespace Application.Services
 
             return await _dbContext.AddAsync<Order>(order);
         }
-        public async Task Update(Order order, bool allowClosedDayEdit = false)
+        public async Task Update(Order order, bool allowClosedDayEdit = false, string? expectedVersion = null)
         {
             var existing = await GetById(order.Id)
                 ?? throw new DeliveryCoreException(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE);
+
+            // Someone else saved this order after the caller loaded it: refuse rather than overwrite.
+            // Clients that do not send a version keep the previous behaviour.
+            if (!string.IsNullOrWhiteSpace(expectedVersion)
+                && !string.Equals(expectedVersion, existing.Version, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new DeliveryCoreException(
+                    "تم تعديل هذا الطلب من مستخدم آخر. حدّث الصفحة ثم أعد المحاولة.",
+                    ErrorCodes.DB_UNABLE_TO_UPDATE_RECORD_CODE,
+                    null);
+            }
 
             if (!OrderStatusTransitions.CanTransition(existing.orderStatus, order.orderStatus))
             {
@@ -144,13 +155,22 @@ namespace Application.Services
                 order.DeliveryTime = existing.DeliveryTime;
             }
 
+            // Moving an order to another date must respect the closed days/years of the target date too.
+            if (order.DeliveryTime.Date != orderDay)
+                await EnsureOpenPeriodAsync(order.DeliveryTime.Date);
+
             if (order.CustomerId != existing.CustomerId || order.DriverId != existing.DriverId
                 || string.IsNullOrWhiteSpace(order.CustomerName) || string.IsNullOrWhiteSpace(order.DriverName))
             {
                 await ApplyPartyNamesAsync(order);
             }
 
-            await ApplyRevenueSnapshotAsync(order);
+            // Same driver: keep the commission rate agreed when the order was made, so editing an
+            // old order never rewrites its driver/company split.
+            decimal? keepRate = order.DriverId == existing.DriverId && existing.DriverCommissionRate > 0
+                ? existing.DriverCommissionRate
+                : null;
+            await ApplyRevenueSnapshotAsync(order, keepRate);
 
             _dbContext._dbContext.Set<Order>().Update(order);
             await _dbContext._dbContext.SaveChangesAsync();
@@ -190,6 +210,15 @@ namespace Application.Services
                     null);
             }
 
+            var orderDay = existing.DeliveryTime.Date;
+            if (await _yearCloseService.IsClosedAsync(orderDay.Year))
+            {
+                throw new DeliveryCoreException(
+                    $"لا يمكن تعديل الطلب بعد إغلاق سنة {orderDay.Year}.",
+                    ErrorCodes.DB_UNABLE_TO_UPDATE_RECORD_CODE,
+                    null);
+            }
+
             await EnsureDriverAssignedForDeliveryAsync(existing.DriverId, newStatus);
 
             existing.orderStatus = newStatus;
@@ -199,12 +228,35 @@ namespace Application.Services
             // Keep original DeliveryTime for that historical day's financials
             _dbContext._dbContext.Set<Order>().Update(existing);
             await _dbContext._dbContext.SaveChangesAsync();
+
+            // An order reopened inside an archived day changes that day's stored totals.
+            if (await _dayCloseService.IsClosedAsync(orderDay))
+                await _dayCloseService.RefreshClosedDayTotalsAsync(orderDay);
         }
 
-        private async Task ApplyRevenueSnapshotAsync(Order order)
+        private async Task EnsureOpenPeriodAsync(DateTime day)
         {
-            var rate = RevenueSplit.DefaultDriverCommissionRate;
-            if (order.DriverId > 0)
+            if (await _dayCloseService.IsClosedAsync(day))
+            {
+                throw new DeliveryCoreException(
+                    $"لا يمكن نقل الطلب إلى يوم {day:yyyy/MM/dd} لأنه مغلق ومؤرشف.",
+                    ErrorCodes.DB_UNABLE_TO_UPDATE_RECORD_CODE,
+                    null);
+            }
+
+            if (await _yearCloseService.IsClosedAsync(day.Year))
+            {
+                throw new DeliveryCoreException(
+                    $"لا يمكن نقل الطلب إلى سنة {day.Year} لأنها مغلقة ومؤرشفة.",
+                    ErrorCodes.DB_UNABLE_TO_UPDATE_RECORD_CODE,
+                    null);
+            }
+        }
+
+        private async Task ApplyRevenueSnapshotAsync(Order order, decimal? keepRate = null)
+        {
+            var rate = keepRate ?? RevenueSplit.DefaultDriverCommissionRate;
+            if (keepRate is null && order.DriverId > 0)
             {
                 var driverRate = await _dbContext._dbContext.Set<Driver>()
                     .AsNoTracking()
@@ -382,8 +434,13 @@ namespace Application.Services
             searchTerm = searchTerm?.Trim()?.ToLower();
 
             // Set default date range
-            DateTime start = startDate ?? DateTime.Today;
-            DateTime end = endDate ?? DateTime.Now.AddDays(1);
+            var businessDate = await _businessDayService.GetCurrentBusinessDateAsync();
+            DateTime start = startDate ?? YemenTime.StartOfDay(businessDate);
+            DateTime end = endDate ?? YemenTime.EndOfDay(businessDate);
+
+            // A date without a time (from the date picker) includes the whole of that day.
+            if (end.TimeOfDay == TimeSpan.Zero)
+                end = YemenTime.EndOfDay(end);
 
             // Build the query
             var query = _dbContext._dbContext.Set<Order>()
@@ -393,7 +450,6 @@ namespace Application.Services
                     order.DriverId == driverId &&
                     order.DeliveryTime >= start &&
                     order.DeliveryTime <= end&&
-                    order.orderStatus==OrderStatus.Delivered &&
                     order.orderStatus == OrderStatus.Delivered);
 
             // Apply search term if provided
@@ -617,6 +673,22 @@ namespace Application.Services
                          order.DeliveryTime <= End);
         }
 
+        /// <summary>One search rule shared by the orders list and its money totals.</summary>
+        private static System.Linq.Expressions.Expression<Func<Order, bool>> MatchesSearch(string searchTerm)
+        {
+            var idMatch = int.TryParse(searchTerm, out var orderId) ? orderId : (int?)null;
+            return order =>
+                (idMatch.HasValue && order.Id == idMatch.Value) ||
+                (order.CustomerName != null && order.CustomerName.ToLower().Contains(searchTerm)) ||
+                (order.DriverName != null && order.DriverName.ToLower().Contains(searchTerm)) ||
+                (order.Customer != null && order.Customer.FullName.ToLower().Contains(searchTerm)) ||
+                (order.Customer != null && order.Customer.PhoneNumber1 != null && order.Customer.PhoneNumber1.Contains(searchTerm)) ||
+                (order.Customer != null && order.Customer.PhoneNumber2 != null && order.Customer.PhoneNumber2.Contains(searchTerm)) ||
+                (order.Driver != null && order.Driver.FullName.ToLower().Contains(searchTerm)) ||
+                order.Title.ToLower().Contains(searchTerm) ||
+                (order.CreatedByUser != null && order.CreatedByUser.FullName.ToLower().Contains(searchTerm));
+        }
+
         // Filtered Data
 
         public async Task<PagedList<Order>> GetAllOrdersFiltredAsync(
@@ -658,17 +730,7 @@ namespace Application.Services
                 // Apply filters based on provided parameters
                 if (!string.IsNullOrEmpty(searchTerm))
                 {
-                    var idMatch = int.TryParse(searchTerm, out var orderId) ? orderId : (int?)null;
-                    predicate = predicate.And(order =>
-                        (idMatch.HasValue && order.Id == idMatch.Value) ||
-                        (order.CustomerName != null && order.CustomerName.ToLower().Contains(searchTerm)) ||
-                        (order.DriverName != null && order.DriverName.ToLower().Contains(searchTerm)) ||
-                        (order.Customer != null && order.Customer.FullName.ToLower().Contains(searchTerm)) ||
-                        (order.Customer != null && order.Customer.PhoneNumber1 != null && order.Customer.PhoneNumber1.Contains(searchTerm)) ||
-                        (order.Customer != null && order.Customer.PhoneNumber2 != null && order.Customer.PhoneNumber2.Contains(searchTerm)) ||
-                        (order.Driver != null && order.Driver.FullName.ToLower().Contains(searchTerm)) ||
-                        order.Title.ToLower().Contains(searchTerm) ||
-                        (order.CreatedByUser != null && order.CreatedByUser.FullName.ToLower().Contains(searchTerm)));
+                    predicate = predicate.And(MatchesSearch(searchTerm));
                 }
 
                 predicate = predicate.And(order => order.DeliveryTime >= start && order.DeliveryTime <= end);
@@ -811,10 +873,7 @@ namespace Application.Services
 
                 if (!string.IsNullOrEmpty(searchTerm))
                 {
-                    predicate = predicate.And(order =>
-                        order.Customer.FullName.ToLower().Contains(searchTerm) ||
-                        order.Driver.FullName.ToLower().Contains(searchTerm) ||
-                        order.Title.ToLower().Contains(searchTerm));
+                    predicate = predicate.And(MatchesSearch(searchTerm));
                 }
 
                 predicate = predicate.And(order => order.DeliveryTime >= start && order.DeliveryTime <= end);
@@ -853,6 +912,12 @@ namespace Application.Services
                 if (CreatedByUserId.HasValue && CreatedByUserId.Value > 0)
                 {
                     query = query.Where(order => order.CreatedByUserId == CreatedByUserId.Value);
+                }
+
+                // Totals must describe the same orders the list shows.
+                if (!string.IsNullOrEmpty(searchTerm))
+                {
+                    query = query.Where(MatchesSearch(searchTerm));
                 }
 
                 decimal totalRevenue = await query.SumAsync(order => order.FinalPrice);

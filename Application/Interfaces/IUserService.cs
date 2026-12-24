@@ -10,8 +10,9 @@ namespace Application.Interfaces
         Task<PagedList<User>> SearchUsersAsync(string searchTerm, int page, int pageSize);
         Task<User> Create(createUserDTO createUserDTO);
         Task<User> GetById(int id);
-        Task<bool> Delete(int id);
+        Task<bool> Delete(int id, int currentUserId);
         Task Update(UpdateUserDTO updateUserDTO);
+        Task SetPasswordAsync(int userId, AdminSetPasswordDto dto);
         Task<IEnumerable<User>> GetAll();
         Task<JwtTokenModel> Authenticate(UserLoginDto user);
         Task ChangePasswordAsync(int userId, ChangePasswordDto dto);

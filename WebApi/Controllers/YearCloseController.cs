@@ -2,6 +2,7 @@ using Application.Common.Models;
 using Application.DTO.OrderDtos;
 using Application.DTO.YearCloseDtos;
 using Application.Interfaces;
+using WebApi.Helpers;
 using AutoMapper;
 using Domain.Common.Models;
 using Domain.Constants;
@@ -13,7 +14,7 @@ namespace WebApi.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = AppPermissions.YearsAccess)]
+    [Authorize(Roles = AppPermissions.Operations)] // each action adds its own permission; "active" is needed by every page
     public class YearCloseController : ControllerBase
     {
         private readonly IYearCloseService _service;
@@ -46,6 +47,7 @@ namespace WebApi.Controllers
             try
             {
                 var years = await _service.GetClosedYearsAsync();
+                years.ForEach(HideFinance);
                 return new ApiResultModel<List<ClosedBusinessYearDTO>>(years);
             }
             catch (DeliveryCoreException ex)
@@ -84,6 +86,9 @@ namespace WebApi.Controllers
             try
             {
                 var result = await _service.GetArchiveDetailAsync(year);
+                HideFinance(result.Year);
+                if (!StaffAccessHelper.CanViewFinance(User))
+                    result.Drivers.ForEach(d => d.Revenue = 0);
                 return new ApiResultModel<YearArchiveDetailDTO>(result);
             }
             catch (DeliveryCoreException ex)
@@ -97,6 +102,7 @@ namespace WebApi.Controllers
         }
 
         [HttpGet("{year:int}/profit")]
+        [Authorize(Roles = AppPermissions.YearsAccess)]
         [Authorize(Roles = AppPermissions.ViewFinanceAccess)]
         public async Task<ApiResultModel<YearProfitDTO>> GetProfitAsync(int year)
         {
@@ -160,7 +166,7 @@ namespace WebApi.Controllers
         {
             try
             {
-                var bytes = await _service.GenerateAllOrdersPdfAsync(year);
+                var bytes = await _service.GenerateAllOrdersPdfAsync(year, StaffAccessHelper.CanViewFinance(User));
                 return File(bytes, "application/pdf", $"Archive_Year_{year}_All.pdf");
             }
             catch (DeliveryCoreException ex)
@@ -179,7 +185,7 @@ namespace WebApi.Controllers
         {
             try
             {
-                var bytes = await _service.GenerateDriverPdfAsync(year, driverId);
+                var bytes = await _service.GenerateDriverPdfAsync(year, driverId, StaffAccessHelper.CanViewFinance(User));
                 return File(bytes, "application/pdf", $"Archive_Year_{year}_Driver_{driverId}.pdf");
             }
             catch (DeliveryCoreException ex)
@@ -190,6 +196,15 @@ namespace WebApi.Controllers
             {
                 return StatusCode(500, new { message = "خطأ في إنشاء ملف PDF", error = ErrorCodes.SYS_UNKNOWN_ERROR_MESSAGE });
             }
+        }
+
+        private void HideFinance(ClosedBusinessYearDTO year)
+        {
+            if (StaffAccessHelper.CanViewFinance(User))
+                return;
+            year.TotalRevenue = 0;
+            year.DriverProfit = 0;
+            year.FundShares = new();
         }
 
         private int ResolveUserId()

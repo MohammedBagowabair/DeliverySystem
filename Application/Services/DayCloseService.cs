@@ -256,15 +256,15 @@ namespace Application.Services
             await _dbContext._dbContext.SaveChangesAsync();
         }
 
-        public async Task<byte[]> GenerateAllOrdersPdfAsync(DateTime businessDate)
+        public async Task<byte[]> GenerateAllOrdersPdfAsync(DateTime businessDate, bool includeFinance = true)
         {
             var day = await RequireClosedDayAsync(businessDate);
             var orders = await LoadDayOrdersAsync(day.BusinessDate, driverId: null);
             var title = $"أرشيف يومي — جميع الطلبات ({day.BusinessDate:dd/MM/yyyy})";
-            return _pdfGeneratorService.GenerateOrderPdf(orders, title, "جميع الموصلين");
+            return _pdfGeneratorService.GenerateOrderPdf(orders, title, "جميع الموصلين", includeFinance);
         }
 
-        public async Task<byte[]> GenerateDriverPdfAsync(DateTime businessDate, int driverId)
+        public async Task<byte[]> GenerateDriverPdfAsync(DateTime businessDate, int driverId, bool includeFinance = true)
         {
             var day = await RequireClosedDayAsync(businessDate);
             if (driverId <= 0)
@@ -287,7 +287,7 @@ namespace Application.Services
                 ?? $"موصل #{driverId}";
 
             var title = $"أرشيف يومي — {driverName} ({day.BusinessDate:dd/MM/yyyy})";
-            return _pdfGeneratorService.GenerateOrderPdf(orders, title, driverName);
+            return _pdfGeneratorService.GenerateOrderPdf(orders, title, driverName, includeFinance);
         }
 
         private async Task<ClosedBusinessDay> RequireClosedDayAsync(DateTime businessDate)

@@ -40,7 +40,25 @@ namespace Application.Services
                 .Select(x => x.Year)
                 .ToListAsync();
 
-            var year = YemenTime.Today.Year;
+            // The active year follows the open business day, not the calendar clock:
+            // on 1 January the last day of December may still be open.
+            var businessDate = await _dbContext._dbContext.Set<BusinessDayState>()
+                .AsNoTracking()
+                .OrderBy(x => x.Id)
+                .Select(x => (DateTime?)x.CurrentBusinessDate)
+                .FirstOrDefaultAsync();
+
+            var year = ResolveActiveYear(YemenTime.Today, businessDate, closed);
+            return year;
+        }
+
+        /// <summary>Year of the open business day (never later than the calendar year), skipping closed years.</summary>
+        public static int ResolveActiveYear(DateTime calendarToday, DateTime? businessDate, ICollection<int> closed)
+        {
+            var year = businessDate.HasValue
+                ? Math.Min(businessDate.Value.Year, calendarToday.Year)
+                : calendarToday.Year;
+
             while (closed.Contains(year))
                 year++;
 
@@ -364,15 +382,15 @@ namespace Application.Services
             return new PagedList<Order>(total, items, page, pageSize);
         }
 
-        public async Task<byte[]> GenerateAllOrdersPdfAsync(int year)
+        public async Task<byte[]> GenerateAllOrdersPdfAsync(int year, bool includeFinance = true)
         {
             await RequireClosedOrOpenBrowseAsync(year);
             var orders = await LoadYearOrdersAsync(year, driverId: null);
             var title = $"أرشيف سنوي — جميع الطلبات ({year})";
-            return _pdfGeneratorService.GenerateOrderPdf(orders, title, "جميع الموصلين");
+            return _pdfGeneratorService.GenerateOrderPdf(orders, title, "جميع الموصلين", includeFinance);
         }
 
-        public async Task<byte[]> GenerateDriverPdfAsync(int year, int driverId)
+        public async Task<byte[]> GenerateDriverPdfAsync(int year, int driverId, bool includeFinance = true)
         {
             await RequireClosedOrOpenBrowseAsync(year);
             if (driverId <= 0)
@@ -395,7 +413,7 @@ namespace Application.Services
                 ?? $"موصل #{driverId}";
 
             var title = $"أرشيف سنوي — {driverName} ({year})";
-            return _pdfGeneratorService.GenerateOrderPdf(orders, title, driverName);
+            return _pdfGeneratorService.GenerateOrderPdf(orders, title, driverName, includeFinance);
         }
 
         /// <summary>PDF allowed for closed years; also for open years for preview (Staff/Admin).</summary>

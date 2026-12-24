@@ -22,6 +22,10 @@ namespace Application.Interfaces
 
         Task<PagedList<Driver>> SearchDriversAsync(string searchTerm, int page, int pageSize);
 
+        /// <summary>Same search, ordered by most delivered orders in the period.</summary>
+        Task<PagedList<Driver>> SearchDriversByOrdersAsync(string searchTerm, int page, int pageSize, DateTime? start, DateTime? end);
+        Task<Application.Helpers.OrderRanking> GetOrderRankingAsync(DateTime? start, DateTime? end);
+
 
     }
 }

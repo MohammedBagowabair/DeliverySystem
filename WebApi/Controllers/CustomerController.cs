@@ -3,6 +3,7 @@ using Application.Commands.Order;
 using Application.Common.Models;
 using Application.DTO.CustomerDtos;
 using Application.Handlers.Customer.CommandHandler;
+using Application.Helpers;
 using Application.Interfaces;
 using Application.Mappings;
 using Application.Queries.Customer;
@@ -12,6 +13,7 @@ using Domain.Constants;
 using Domain.Entities;
 using Domain.Exceptions;
 using MediatR;
+using WebApi.Helpers;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -20,18 +22,33 @@ namespace WebApi.Controllers
 {
     [Route("api/[controller]")]
     [ApiController]
-    [Authorize(Roles = AppPermissions.CustomersAccess)]
+    [Authorize(Roles = AppPermissions.CustomersLookup)]
     public class CustomerController : ControllerBase
     {
         private readonly ICustomerService _service;
         private readonly IMapper _mapper;
         private readonly IMediator _mediator;
+        private readonly IBusinessDayService _businessDayService;
 
-        public CustomerController(ICustomerService service,IMapper mapper, IMediator mediator)
+        public CustomerController(ICustomerService service,IMapper mapper, IMediator mediator, IBusinessDayService businessDayService)
         {
             _service = service;
             _mapper = mapper;
             _mediator = mediator;
+            _businessDayService = businessDayService;
+        }
+
+        /// <summary>Order counts reveal history, so they follow the page permission and today-only limit.</summary>
+        private bool CanViewOrderCounts =>
+            StaffAccessHelper.HasPermission(User, StaffPermissions.Customers) && !StaffAccessHelper.IsTodayOrdersOnly(User);
+
+        /// <summary>"month" = open business month to date; anything else = all time.</summary>
+        private async Task<(DateTime? Start, DateTime? End)> ResolvePeriodAsync(string period)
+        {
+            if (!string.Equals(period, "month", StringComparison.OrdinalIgnoreCase))
+                return (null, null);
+            var (start, end) = OrderDateRanges.CurrentMonthMtd(await _businessDayService.GetCurrentBusinessDateAsync());
+            return (start, end);
         }
 
 
@@ -59,7 +76,7 @@ namespace WebApi.Controllers
         }
 
         [HttpGet]
-        [Authorize(Roles = AppPermissions.CustomersAccess)]
+        [Authorize(Roles = AppPermissions.CustomersLookup)]
         public async Task<ApiResultModel<CustomerDTO>> GetAsync(int id)
         {
             try
@@ -70,6 +87,12 @@ namespace WebApi.Controllers
                 var resultDto = _mapper.Map<CustomerDTO>(result);
                 if (resultDto is null)
                     return new ApiResultModel<CustomerDTO>(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE, "السجل غير موجود", null);
+                if (CanViewOrderCounts)
+                {
+                    var ranking = await _service.GetOrderRankingAsync(null, null);
+                    resultDto.OrdersCount = ranking.CountOf(id);
+                    resultDto.OrdersRank = ranking.RankOf(id);
+                }
                 return new ApiResultModel<CustomerDTO>(resultDto);
             }
             catch (DeliveryCoreException ex)
@@ -86,7 +109,7 @@ namespace WebApi.Controllers
         }
 
         [HttpPost]
-        [Authorize(Roles = AppPermissions.CustomersAccess)]
+        [Authorize(Roles = AppPermissions.CustomersLookup)]
         public async Task<ApiResultModel<CreateUpdateCustomerDTO>> AddAsync(CreateUpdateCustomerDTO createCustomerDTO)
         {
            
@@ -139,6 +162,26 @@ namespace WebApi.Controllers
             
         }
 
+        /// <summary>Order staff may correct a delivery address without full customer management rights.</summary>
+        [HttpPut("{id:int}/address")]
+        [Authorize(Roles = AppPermissions.CustomersLookup)]
+        public async Task<ApiResultModel<bool>> UpdateAddressAsync(int id, [FromBody] UpdateCustomerAddressDTO dto)
+        {
+            try
+            {
+                await _service.UpdateAddress(id, dto?.Address);
+                return new ApiResultModel<bool>(true);
+            }
+            catch (DeliveryCoreException ex)
+            {
+                return new ApiResultModel<bool>(ex.Code, ex.Message, false);
+            }
+            catch (Exception)
+            {
+                return new ApiResultModel<bool>(ErrorCodes.SYS_UNKNOWN_ERROR_CODE, ErrorCodes.SYS_UNKNOWN_ERROR_MESSAGE, false);
+            }
+        }
+
         [HttpDelete]
         [Authorize(Roles = AppPermissions.CustomersAccess)]
         public async Task<ApiResultModel<bool>> DeleteAsync(int id) 
@@ -187,14 +230,36 @@ namespace WebApi.Controllers
         //}
 
         [HttpGet("SearchCustomers")]
-        public async Task<ApiResultModel<PagedList<CustomerDTO>>> SearchCustomersAsync(string searchTerm, int page = 1, int pageSize = 10)
+        public async Task<ApiResultModel<PagedList<CustomerDTO>>> SearchCustomersAsync(
+            string searchTerm,
+            int page = 1,
+            int pageSize = 10,
+            bool withCounts = false,
+            string sortBy = null,
+            string period = null)
         {
             try
             {
-                GetAllSearchPagedCustomersQuery getAllSearchPagedCustomersQuery = new(searchTerm, page, pageSize);
-                var result =await _mediator.Send(getAllSearchPagedCustomersQuery);
+                var counts = withCounts && CanViewOrderCounts;
+                var (start, end) = counts ? await ResolvePeriodAsync(period) : (null, null);
 
-                var mappedResults = _mapper.MapPagedList<Customer,CustomerDTO>(result);
+                PagedList<Customer> result;
+                if (counts && string.Equals(sortBy, "orders", StringComparison.OrdinalIgnoreCase))
+                    result = await _service.SearchCustomersByOrdersAsync(searchTerm, page, pageSize, start, end);
+                else
+                    result = await _mediator.Send(new GetAllSearchPagedCustomersQuery(searchTerm, page, pageSize));
+
+                var mappedResults = _mapper.MapPagedList<Customer, CustomerDTO>(result);
+                if (counts)
+                {
+                    var ranking = await _service.GetOrderRankingAsync(start, end);
+                    foreach (var item in mappedResults.Entities)
+                    {
+                        item.OrdersCount = ranking.CountOf(item.Id);
+                        item.OrdersRank = ranking.RankOf(item.Id);
+                    }
+                }
+
                 return new ApiResultModel<PagedList<CustomerDTO>>(mappedResults);
             }
             catch (DeliveryCoreException ex)

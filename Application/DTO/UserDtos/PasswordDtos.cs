@@ -23,6 +23,14 @@ namespace Application.DTO.UserDtos
         public string Email { get; set; } = string.Empty;
     }
 
+    /// <summary>Admin sets a new password for a user who cannot sign in.</summary>
+    public class AdminSetPasswordDto
+    {
+        [Required(ErrorMessage = "كلمة المرور الجديدة مطلوبة")]
+        [MinLength(8, ErrorMessage = "كلمة المرور يجب أن تكون 8 أحرف على الأقل")]
+        public string NewPassword { get; set; } = string.Empty;
+    }
+
     public class ResetPasswordDto
     {
         [Required(ErrorMessage = "رمز إعادة التعيين مطلوب")]

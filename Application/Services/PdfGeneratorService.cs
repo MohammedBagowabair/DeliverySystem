@@ -43,7 +43,7 @@ namespace Application.Services
             _companyFundService = companyFundService;
         }
 
-        public byte[] GenerateOrderPdf(List<Order> orders, string reportMessage, string? driverName = null)
+        public byte[] GenerateOrderPdf(List<Order> orders, string reportMessage, string? driverName = null, bool includeFinance = true)
         {
             QuestPDF.Settings.License = LicenseType.Community;
 
@@ -105,10 +105,12 @@ namespace Application.Services
                             }
                             else
                             {
-                                col.Item().Element(e => ComposeOrdersTable(e, deliveredOrders));
+                                col.Item().Element(e => ComposeOrdersTable(e, deliveredOrders, includeFinance));
                             }
 
-                            col.Item().Element(e => ComposeSummary(e, totalOrders, totalRevenue, driversProfit, breakdown));
+                            // Revenue and share totals are only for users with the finance permission.
+                            if (includeFinance)
+                                col.Item().Element(e => ComposeSummary(e, totalOrders, totalRevenue, driversProfit, breakdown));
                         });
 
                         page.Footer().Element(ComposeFooter);
@@ -177,7 +179,7 @@ namespace Application.Services
             });
         }
 
-        private static void ComposeOrdersTable(IContainer container, List<Order> deliveredOrders)
+        private static void ComposeOrdersTable(IContainer container, List<Order> deliveredOrders, bool includeFinance)
         {
             container.Table(table =>
             {
@@ -186,7 +188,8 @@ namespace Application.Services
                     columns.RelativeColumn(2.2f); // عنوان
                     columns.RelativeColumn(1.1f); // دفع
                     columns.RelativeColumn(1.3f); // سعر
-                    columns.RelativeColumn(1.1f); // عمولة
+                    if (includeFinance)
+                        columns.RelativeColumn(1.1f); // عمولة
                     columns.RelativeColumn(1.2f); // تاريخ
                     columns.RelativeColumn(1.0f); // حالة
                     columns.RelativeColumn(1.6f); // عميل
@@ -199,7 +202,8 @@ namespace Application.Services
                     HeaderCell(header.Cell(), "عنوان الطلب");
                     HeaderCell(header.Cell(), "طريقة الدفع");
                     HeaderCell(header.Cell(), "السعر");
-                    HeaderCell(header.Cell(), "عمولة الموصل");
+                    if (includeFinance)
+                        HeaderCell(header.Cell(), "عمولة الموصل");
                     HeaderCell(header.Cell(), "التاريخ");
                     HeaderCell(header.Cell(), "الحالة");
                     HeaderCell(header.Cell(), "العميل");
@@ -219,7 +223,8 @@ namespace Application.Services
                     BodyCell(table.Cell(), bg, order.Title);
                     BodyCell(table.Cell(), bg, OrderHelper.GetPaymentMethodInArabic(order.PaymentMethod.ToString()));
                     BodyCell(table.Cell(), bg, order.FinalPrice.ToString("C0", YemenCulture), bold: true);
-                    BodyCell(table.Cell(), bg, commission.ToString("C0", YemenCulture));
+                    if (includeFinance)
+                        BodyCell(table.Cell(), bg, commission.ToString("C0", YemenCulture));
                     BodyCell(table.Cell(), bg, order.DeliveryTime.ToString("dd/MM/yyyy", EnglishCulture));
                     BodyCell(table.Cell(), bg, OrderHelper.GetOrderStatusInArabic(order.orderStatus.ToString()), accent: true);
                     BodyCell(table.Cell(), bg, !string.IsNullOrWhiteSpace(order.CustomerName)

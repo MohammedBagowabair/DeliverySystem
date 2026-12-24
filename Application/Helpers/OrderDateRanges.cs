@@ -29,7 +29,8 @@ namespace Application.Helpers
         public static (DateTime Start, DateTime End) Last7Days(DateTime businessDay, int? activeYear = null)
         {
             var day = businessDay.Date;
-            var range = (day.AddDays(-7), YemenTime.EndOfDay(day));
+            // Business day + the 6 days before it = 7 days.
+            var range = (day.AddDays(-6), YemenTime.EndOfDay(day));
             return activeYear.HasValue ? ClampToYear(range, activeYear.Value) : range;
         }
 
@@ -51,8 +52,10 @@ namespace Application.Helpers
             var (yearStart, yearEnd) = Year(year);
             var start = range.Start < yearStart ? yearStart : range.Start;
             var end = range.End > yearEnd ? yearEnd : range.End;
+            // Range is entirely outside the active year (e.g. 31 Dec still open on 1 Jan):
+            // keep the requested days instead of silently widening to the whole year.
             if (start > end)
-                return (yearStart, yearEnd);
+                return range;
             return (start, end);
         }
     }

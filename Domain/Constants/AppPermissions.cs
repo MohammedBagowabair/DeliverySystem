@@ -15,6 +15,9 @@ namespace Domain.Constants
         public const string OrdersAccess = StaffPermissions.Orders + "," + Roles.Admin;
         public const string OrdersOrReportsAccess = StaffPermissions.Orders + "," + StaffPermissions.Reports + "," + Roles.Admin;
         public const string DriversAccess = StaffPermissions.Drivers + "," + Roles.Admin;
+        /// <summary>Read-only pickers: order staff must be able to choose a driver or customer.</summary>
+        public const string DriversLookup = StaffPermissions.Drivers + "," + StaffPermissions.Orders + "," + StaffPermissions.Reports + "," + Roles.Admin;
+        public const string CustomersLookup = StaffPermissions.Customers + "," + StaffPermissions.Orders + "," + Roles.Admin;
         public const string CustomersAccess = StaffPermissions.Customers + "," + Roles.Admin;
         public const string ReportsAccess = StaffPermissions.Reports + "," + Roles.Admin;
         public const string WorkDayAccess = StaffPermissions.WorkDay + "," + Roles.Admin;

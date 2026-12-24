@@ -7,5 +7,5 @@ using System.Threading.Tasks;
 
 namespace Application.Commands.User
 {
-    public record DeleteUserCommand(int Id) : IRequest<bool>;
+    public record DeleteUserCommand(int Id, int CurrentUserId) : IRequest<bool>;
 }

@@ -12,6 +12,7 @@ namespace Application.Interfaces
     {
         Task<Customer> Create(Customer customer);
         Task Update(Customer customer);
+        Task UpdateAddress(int id, string address);
         Task<bool> Delete(int id);
         Task<Customer> GetById(int id);
         Task<IEnumerable<Customer>> GetAll();
@@ -21,5 +22,9 @@ namespace Application.Interfaces
         Task<PagedList<Customer>> GetAllPagedAsync(int page, int PageSize);
 
         Task<PagedList<Customer>> SearchCustomersAsync(string searchTerm, int page, int pageSize);
+
+        /// <summary>Same search, ordered by most delivered orders in the period.</summary>
+        Task<PagedList<Customer>> SearchCustomersByOrdersAsync(string searchTerm, int page, int pageSize, DateTime? start, DateTime? end);
+        Task<Application.Helpers.OrderRanking> GetOrderRankingAsync(DateTime? start, DateTime? end);
     }
 }

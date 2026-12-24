@@ -1,6 +1,7 @@
 using Application.Common.Models;
 using Application.DTO.DayCloseDtos;
 using Application.Interfaces;
+using WebApi.Helpers;
 using Domain.Constants;
 using Domain.Exceptions;
 using Microsoft.AspNetCore.Authorization;
@@ -26,6 +27,8 @@ namespace WebApi.Controllers
             try
             {
                 var days = await _service.GetClosedDaysAsync(take, year);
+                if (!StaffAccessHelper.CanViewFinance(User))
+                    days.ForEach(d => d.TotalRevenue = 0);
                 return new ApiResultModel<List<ClosedBusinessDayDTO>>(days);
             }
             catch (DeliveryCoreException ex)
@@ -62,6 +65,11 @@ namespace WebApi.Controllers
             try
             {
                 var result = await _service.GetArchiveDetailAsync(businessDate);
+                if (!StaffAccessHelper.CanViewFinance(User))
+                {
+                    result.Day.TotalRevenue = 0;
+                    result.Drivers.ForEach(d => d.Revenue = 0);
+                }
                 return new ApiResultModel<DayArchiveDetailDTO>(result);
             }
             catch (DeliveryCoreException ex)
@@ -112,7 +120,7 @@ namespace WebApi.Controllers
         {
             try
             {
-                var bytes = await _service.GenerateAllOrdersPdfAsync(businessDate);
+                var bytes = await _service.GenerateAllOrdersPdfAsync(businessDate, StaffAccessHelper.CanViewFinance(User));
                 var name = $"Archive_{businessDate:yyyy-MM-dd}_All.pdf";
                 return File(bytes, "application/pdf", name);
             }
@@ -131,7 +139,7 @@ namespace WebApi.Controllers
         {
             try
             {
-                var bytes = await _service.GenerateDriverPdfAsync(businessDate, driverId);
+                var bytes = await _service.GenerateDriverPdfAsync(businessDate, driverId, StaffAccessHelper.CanViewFinance(User));
                 var name = $"Archive_{businessDate:yyyy-MM-dd}_Driver_{driverId}.pdf";
                 return File(bytes, "application/pdf", name);
             }

@@ -91,8 +91,12 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtKey)),
             ClockSkew = TimeSpan.Zero,
         };
+        options.Events = new JwtBearerEvents { OnTokenValidated = WebApi.Helpers.CurrentUserValidator.ValidateAsync };
     });
 
+builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<LoginAttemptLimiter>();
+builder.Services.AddSingleton<IEmailSender, SmtpEmailSender>();
 builder.Services.AddScoped<IApplicationDbContext, ApplicationDbContext>();
 builder.Services.AddScoped<IDriverService, DriverService>();
 builder.Services.AddScoped<ICustomerService, CustomerService>();
@@ -150,13 +154,17 @@ await Infrastructure.Seed.UserSeeder.SeedAsync(app.Services);
 await Infrastructure.Seed.CompanySettingsSeeder.SeedAsync(app.Services);
 await Infrastructure.Seed.CompanyFundSeeder.SeedAsync(app.Services);
 
-// Swagger available in Production too (MonsterASP / ops debugging)
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+// Swagger lists every endpoint, so in Production it is off unless Swagger__Enabled=true is set.
+var swaggerEnabled = app.Configuration.GetValue("Swagger:Enabled", !app.Environment.IsProduction());
+if (swaggerEnabled)
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "DeliverySystem API v1");
-    c.RoutePrefix = "swagger";
-});
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "DeliverySystem API v1");
+        c.RoutePrefix = "swagger";
+    });
+}
 
 // Avoid redirect loops behind MonsterASP HTTPS termination
 if (!app.Environment.IsProduction())
@@ -166,6 +174,6 @@ if (!app.Environment.IsProduction())
 app.UseStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapGet("/", () => Results.Redirect("/swagger"));
+app.MapGet("/", () => swaggerEnabled ? Results.Redirect("/swagger") : Results.Ok(new { status = "ok" }));
 app.MapControllers();
 app.Run();

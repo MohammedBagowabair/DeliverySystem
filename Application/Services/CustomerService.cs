@@ -34,7 +34,31 @@ namespace Application.Services
         }
         public async Task Update(Customer customer)
         {
+            // Only a changed phone is checked, so customers already saved with a shared number stay editable.
+            var stored = await GetById(customer.Id)
+                ?? throw new DeliveryCoreException(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE);
+            if (!string.IsNullOrWhiteSpace(customer.PhoneNumber1) && stored.PhoneNumber1 != customer.PhoneNumber1)
+            {
+                var taken = await _dbContext._dbContext.Set<Customer>()
+                    .AnyAsync(c => c.Id != customer.Id && c.PhoneNumber1 == customer.PhoneNumber1);
+                if (taken)
+                {
+                    throw new DeliveryCoreException(
+                        "رقم الهاتف مسجّل لعميل آخر.",
+                        ErrorCodes.DB_UNABLE_TO_UPDATE_RECORD_CODE,
+                        null);
+                }
+            }
+
             await _dbContext.UpdateAsync(customer);
+        }
+
+        public async Task UpdateAddress(int id, string address)
+        {
+            var customer = await _dbContext._dbContext.Set<Customer>().FirstOrDefaultAsync(c => c.Id == id)
+                ?? throw new DeliveryCoreException(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE);
+            customer.Address = address?.Trim() ?? string.Empty;
+            await _dbContext._dbContext.SaveChangesAsync();
         }
         public async Task<bool> Delete(int id)
         {
@@ -65,6 +89,30 @@ namespace Application.Services
         {
             return await _dbContext.GetPagedAsync<Customer>(page, PageSize);
         }
+        public Task<Application.Helpers.OrderRanking> GetOrderRankingAsync(DateTime? start, DateTime? end)
+            => Application.Helpers.OrderRanking.LoadAsync(_dbContext._dbContext, o => o.CustomerId, start, end);
+
+        public async Task<PagedList<Customer>> SearchCustomersByOrdersAsync(
+            string searchTerm, int page, int pageSize, DateTime? start, DateTime? end)
+        {
+            page = Math.Max(page, 1);
+            searchTerm = searchTerm?.Trim()?.ToLower();
+            var query = _dbContext._dbContext.Set<Customer>().AsNoTracking();
+            if (!string.IsNullOrEmpty(searchTerm))
+                query = query.Where(p => p.FullName.ToLower().Contains(searchTerm) || p.PhoneNumber1.Contains(searchTerm));
+
+            var orders = Application.Helpers.OrderRanking.Delivered(_dbContext._dbContext, start, end);
+            var total = await query.CountAsync();
+            // Sorted in the database, before paging, so page 1 really holds the top of the whole list.
+            var items = await query
+                .OrderByDescending(p => orders.Count(o => o.CustomerId == p.Id))
+                .ThenBy(p => p.Id)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync();
+            return new PagedList<Customer>(total, items, page, pageSize);
+        }
+
         public async Task<PagedList<Customer>> SearchCustomersAsync(string searchTerm, int page, int pageSize)
         {
             // Normalize search term

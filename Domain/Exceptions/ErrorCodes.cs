@@ -33,6 +33,12 @@
         public const int ROLE_NAME_NOT_FOUND = 9009;
         internal const string ROLE_NAME_NOT_FOUND_MESSAGE = "الدور غير صالح";
 
+        public const int USER_LOGIN_LOCKED_CODE = 9012;
+        internal const string USER_LOGIN_LOCKED_MESSAGE = "محاولات دخول كثيرة. انتظر 5 دقائق ثم حاول مرة أخرى.";
+
+        public const int USER_CANNOT_REMOVE_CODE = 9013;
+        internal const string USER_CANNOT_REMOVE_MESSAGE = "لا يمكن تنفيذ هذا الإجراء على هذا المستخدم";
+
         /// Database
         public const int DATABASE_UNIQUE_CONSTRAINT_VIOLATED_CODE = 5001;
         internal const string DATABASE_UNIQUE_CONSTRAINT_VIOLATED_MESSAGE = "القيمة موجودة مسبقاً (تكرار غير مسموح)";

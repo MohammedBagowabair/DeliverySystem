@@ -85,6 +85,22 @@ namespace WebApi.Controllers
             return new ApiResultModel<T>(403, TodayOrdersOnlyMessage, emptyContent);
         }
 
+        /// <summary>Today-only staff may change only orders of the open business day.</summary>
+        private async Task<ApiResultModel<bool>?> DenyOrderOutsideTodayAsync(int orderId)
+        {
+            if (!RestrictTodayOrdersOnly)
+                return null;
+
+            var existing = await _service.GetById(orderId);
+            if (existing is null)
+                return new ApiResultModel<bool>(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE, "السجل غير موجود", false);
+
+            var (start, end) = await GetBusinessTodayRangeAsync();
+            return StaffAccessHelper.IsWithinBusinessToday(existing.DeliveryTime, start, end)
+                ? null
+                : new ApiResultModel<bool>(403, TodayOrdersOnlyMessage, false);
+        }
+
         private async Task<(DateTime Start, DateTime End)> ResolveOrderRangeAsync(DateTime? startDate, DateTime? endDate)
         {
             var (todayStart, todayEnd) = await GetBusinessTodayRangeAsync();
@@ -158,11 +174,15 @@ namespace WebApi.Controllers
 
 
         [HttpPost]
+        [Authorize(Roles = AppPermissions.OrdersAccess)]
         public async Task<ApiResultModel<OrderDTO>> AddAsync([FromBody] CreateOrderDTO createOrderDTO)
         {
             try
             {
                 var order = _mapper.Map<Order>(createOrderDTO);
+                // Today-only staff cannot back-date: the service stamps the open business day.
+                if (RestrictTodayOrdersOnly)
+                    order.DeliveryTime = default;
                 var userIdClaim = User.FindFirst("UserId")?.Value
                     ?? User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
                 if (int.TryParse(userIdClaim, out var userId) && userId > 0)
@@ -243,6 +263,7 @@ namespace WebApi.Controllers
         }
 
         [HttpPost("PreviousDayPending/{id:int}/Resolve")]
+        [Authorize(Roles = AppPermissions.OrdersAccess)]
         public async Task<ApiResultModel<bool>> ResolvePreviousDayPendingAsync(int id, [FromBody] ResolvePreviousDayOrderDTO dto)
         {
             try
@@ -290,6 +311,9 @@ namespace WebApi.Controllers
         {
             try
             {
+                var denied = await DenyOrderOutsideTodayAsync(id);
+                if (denied != null)
+                    return denied;
 
                 DeleteOrderCommand deleteCustomerCommand = new DeleteOrderCommand(id);
                 var result = await _mediator.Send(deleteCustomerCommand);
@@ -314,9 +338,15 @@ namespace WebApi.Controllers
         {
             try
             {
+                var denied = await DenyOrderOutsideTodayAsync(updateOrderDTO.Id);
+                if (denied != null)
+                    return denied;
+
                 var order = _mapper.Map<Order>(updateOrderDTO);
+                if (RestrictTodayOrdersOnly)
+                    order.DeliveryTime = default; // keep the stored date
                 var allowClosedDayEdit = StaffAccessHelper.IsAdmin(User);
-                UpdateOrderCommand command = new UpdateOrderCommand(order, allowClosedDayEdit);
+                UpdateOrderCommand command = new UpdateOrderCommand(order, allowClosedDayEdit, updateOrderDTO.Version);
                 await _mediator.Send(command);
                 return new ApiResultModel<bool>(true);
             }
@@ -340,6 +370,9 @@ namespace WebApi.Controllers
         {
             try
             {
+                var denied = DenyHistoricalAccess<PagedList<OrderDTO>>(null!);
+                if (denied != null)
+                    return denied;
 
                 return new ApiResultModel<PagedList<OrderDTO>>(_mapper.Map<PagedList<OrderDTO>>(await _service.GetAllPagedAsync(page, pageSize)));
 
@@ -363,6 +396,9 @@ namespace WebApi.Controllers
         {
             try
             {
+                if (RestrictTodayOrdersOnly)
+                    (startDate, endDate) = await ResolveOrderRangeAsync(startDate, endDate);
+
                 var results = await _service.GetAllOrdersByDriverId(driverId, searchTerm, page, pageSize, startDate, endDate);
                 var mappedResults = _mapper.Map<PagedList<OrderDTO>>(results);
                 return new ApiResultModel<PagedList<OrderDTO>>(mappedResults);
@@ -460,7 +496,7 @@ namespace WebApi.Controllers
                 }
 
                 // Generate the PDF using the PdfGeneratorService
-                var pdfBytes = _pdfGeneratorService.GenerateOrderPdf(pagedOrders.Entities, "تقرير آخر 7 أيام");
+                var pdfBytes = _pdfGeneratorService.GenerateOrderPdf(pagedOrders.Entities, "تقرير آخر 7 أيام", null, StaffAccessHelper.CanViewFinance(User));
 
                 // Return the PDF as a file to the client
                 return File(pdfBytes, "application/pdf", "LastWeekOrders.pdf");
@@ -490,7 +526,7 @@ namespace WebApi.Controllers
                 }
 
                 // Generate the PDF using the PdfGeneratorService
-                var pdfBytes = _pdfGeneratorService.GenerateOrderPdf(pagedOrders.Entities,"تقرير الشهر الحالي");
+                var pdfBytes = _pdfGeneratorService.GenerateOrderPdf(pagedOrders.Entities, "تقرير الشهر الحالي", null, StaffAccessHelper.CanViewFinance(User));
 
                 // Return the PDF as a file to the client
                 return File(pdfBytes, "application/pdf", "LastMonthOrders.pdf");
@@ -746,6 +782,12 @@ namespace WebApi.Controllers
                     selectedStatus,
                     createdByUserId);
 
+                if (!StaffAccessHelper.CanViewFinance(User) && results?.Entities != null)
+                {
+                    foreach (var order in results.Entities)
+                        order.CompanyGrossAmount = order.CompanyNetAmount = 0;
+                }
+
                 // Return the results directly, as the service already provides the data in the expected format
                 return new ApiResultModel<PagedList<Order>>(results);
             }
@@ -757,7 +799,7 @@ namespace WebApi.Controllers
             catch (Exception ex)
             {
                 // Return a general error for unexpected exceptions
-                return new ApiResultModel<PagedList<Order>>(500, $"حدث خطأ غير متوقع: {ex.Message}", null);
+                return new ApiResultModel<PagedList<Order>>(ErrorCodes.SYS_UNKNOWN_ERROR_CODE, ErrorCodes.SYS_UNKNOWN_ERROR_MESSAGE, null);
             }
         }
 
@@ -844,7 +886,7 @@ namespace WebApi.Controllers
                 name = "جميع الموصلين";
             }
 
-            var pdfBytes = _pdfGeneratorService.GenerateOrderPdf(results.Entities.ToList(), reportTitle, name);
+            var pdfBytes = _pdfGeneratorService.GenerateOrderPdf(results.Entities.ToList(), reportTitle, name, StaffAccessHelper.CanViewFinance(User));
             var fileName = $"OrdersReport_{YemenTime.Today:yyyyMMdd}.pdf";
             return File(pdfBytes, "application/pdf", fileName);
         }

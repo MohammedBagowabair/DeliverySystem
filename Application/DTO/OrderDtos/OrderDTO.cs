@@ -54,6 +54,9 @@ namespace Application.DTO.OrderDtos
 
         public OrderStatus orderStatus { get; set; }
 
+        /// <summary>Fingerprint received when the order was loaded; send it back unchanged on update.</summary>
+        public string? Version { get; set; }
+
         public string Title { get; set; } = string.Empty;
 
         public string Notice { get; set; } = string.Empty;

@@ -92,6 +92,30 @@ namespace Application.Services
         {
             return await _dbContext.GetPagedAsync<Driver>(page,PageSize);
         }
+        public Task<Application.Helpers.OrderRanking> GetOrderRankingAsync(DateTime? start, DateTime? end)
+            => Application.Helpers.OrderRanking.LoadAsync(_dbContext._dbContext, o => o.DriverId, start, end);
+
+        public async Task<PagedList<Driver>> SearchDriversByOrdersAsync(
+            string searchTerm, int page, int pageSize, DateTime? start, DateTime? end)
+        {
+            page = Math.Max(page, 1);
+            searchTerm = searchTerm?.Trim()?.ToLower();
+            var query = _dbContext._dbContext.Set<Driver>().AsNoTracking();
+            if (!string.IsNullOrEmpty(searchTerm))
+                query = query.Where(p => p.FullName.ToLower().Contains(searchTerm) || p.PhoneNumber1.Contains(searchTerm));
+
+            var orders = Application.Helpers.OrderRanking.Delivered(_dbContext._dbContext, start, end);
+            var total = await query.CountAsync();
+            // Sorted in the database, before paging, so page 1 really holds the top of the whole list.
+            var items = await query
+                .OrderByDescending(p => orders.Count(o => o.DriverId == p.Id))
+                .ThenBy(p => p.Id)
+                .Skip((page - 1) * pageSize)
+                .Take(pageSize)
+                .ToListAsync();
+            return new PagedList<Driver>(total, items, page, pageSize);
+        }
+
         public async Task<PagedList<Driver>> SearchDriversAsync(string searchTerm, int page, int pageSize)
         {
             // Normalize search term

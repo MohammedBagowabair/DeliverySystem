@@ -63,6 +63,10 @@ namespace Domain.Entities
 
         public OrderStatus orderStatus { get; set; }
 
+        /// <summary>Computed fingerprint for conflict detection (not stored).</summary>
+        [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+        public string Version => OrderVersion.Compute(this);
+
 
         //[StringLength(20, ErrorMessage = "Title cannot exceed 20 characters.")]
         public string Title { get; set; } = string.Empty;

@@ -11,7 +11,7 @@ namespace Application.Interfaces
         Task<IEnumerable<Order>> GetAll();
         Task<Order> GetById(int id);
         Task<Order> Create(Order order);
-        Task Update(Order order, bool allowClosedDayEdit = false);
+        Task Update(Order order, bool allowClosedDayEdit = false, string? expectedVersion = null);
         Task ResolvePreviousDayPendingAsync(int orderId, OrderStatus newStatus);
         Task<PreviousDayPendingOrdersData> GetPreviousDayPendingOrdersAsync();
         Task<int> CountPreviousDayPendingOrdersAsync();

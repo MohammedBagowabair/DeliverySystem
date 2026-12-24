@@ -21,15 +21,21 @@ namespace Application.Services
         private readonly IApplicationDbContext _dbContext;
         private readonly IConfiguration _configuration;
         private readonly ILogger<UserService> _logger;
+        private readonly LoginAttemptLimiter _loginLimiter;
+        private readonly IEmailSender _emailSender;
 
         public UserService(
             IApplicationDbContext dbContext,
             IConfiguration configuration,
-            ILogger<UserService> logger)
+            ILogger<UserService> logger,
+            LoginAttemptLimiter loginLimiter,
+            IEmailSender emailSender)
         {
             _dbContext = dbContext;
             _configuration = configuration;
             _logger = logger;
+            _loginLimiter = loginLimiter;
+            _emailSender = emailSender;
         }
 
         public async Task<IEnumerable<User>> GetAll()
@@ -93,9 +99,66 @@ namespace Application.Services
             return (await _dbContext.GetAsync<User>(x => x.Id == id))?.FirstOrDefault();
         }
 
-        public async Task<bool> Delete(int id)
+        public async Task<bool> Delete(int id, int currentUserId)
         {
+            if (id == currentUserId)
+            {
+                throw new DeliveryCoreException(
+                    "لا يمكنك حذف حسابك أثناء استخدامه.",
+                    ErrorCodes.USER_CANNOT_REMOVE_CODE,
+                    null);
+            }
+
+            var db = _dbContext._dbContext;
+            var user = await db.Set<User>().FirstOrDefaultAsync(u => u.Id == id)
+                ?? throw new DeliveryCoreException(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE);
+            await EnsureAnotherAdminRemainsAsync(user);
+
+            // A user who left any trace is deactivated, not deleted, so "created by" and
+            // "closed by" history stays intact.
+            var hasHistory =
+                await db.Set<Order>().AnyAsync(o => o.CreatedByUserId == id)
+                || await db.Set<ClosedBusinessDay>().AnyAsync(d => d.ClosedByUserId == id)
+                || await db.Set<ClosedBusinessYear>().AnyAsync(y => y.ClosedByUserId == id)
+                || await db.Set<BusinessDayState>().AnyAsync(s => s.UpdatedByUserId == id)
+                || await db.Set<CompanyFund>().AnyAsync(f => f.CreatedByUserId == id || f.UpdatedByUserId == id)
+                || await db.Set<CompanyFundChangeLog>().AnyAsync(l => l.ChangedByUserId == id);
+            if (hasHistory)
+            {
+                user.IsActive = false;
+                await db.SaveChangesAsync();
+                return true;
+            }
+
             return await _dbContext.DeleteAsync<User>(id);
+        }
+
+        /// <summary>The system must always keep one active admin who can manage it.</summary>
+        private async Task EnsureAnotherAdminRemainsAsync(User user)
+        {
+            if (!user.IsActive || !string.Equals(user.Role, Roles.Admin, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            var another = await _dbContext._dbContext.Set<User>()
+                .AnyAsync(u => u.Id != user.Id && u.IsActive && u.Role == Roles.Admin);
+            if (!another)
+            {
+                throw new DeliveryCoreException(
+                    "هذا هو المدير النشط الوحيد. أضف مديراً آخر أولاً.",
+                    ErrorCodes.USER_CANNOT_REMOVE_CODE,
+                    null);
+            }
+        }
+
+        public async Task SetPasswordAsync(int userId, AdminSetPasswordDto dto)
+        {
+            var user = (await _dbContext.GetAsync<User>(x => x.Id == userId))?.FirstOrDefault()
+                ?? throw new DeliveryCoreException(ErrorCodes.DATABASE_RECORD_NOT_FOUND_CODE);
+            IdentityHelpers.GetPasswordHashAndSalt(dto.NewPassword, out var hash, out var salt);
+            user.PasswordHash = hash;
+            user.PasswordSalt = salt;
+            await _dbContext.UpdateAsync(user);
+            _loginLimiter.Reset(user.Email);
         }
 
         public async Task Update(UpdateUserDTO updateUserDTO)
@@ -103,6 +166,18 @@ namespace Application.Services
             var userInDb = (await _dbContext.GetAsync<User>(x => x.Id == updateUserDTO.Id))?.FirstOrDefault();
             if (userInDb != null)
             {
+                var losesAdmin = !updateUserDTO.IsActive
+                    || (!string.IsNullOrWhiteSpace(updateUserDTO.Role) && updateUserDTO.Role.Trim() != Roles.Admin);
+                if (losesAdmin)
+                    await EnsureAnotherAdminRemainsAsync(userInDb);
+
+                var newEmail = updateUserDTO.Email?.Trim();
+                if (!string.IsNullOrWhiteSpace(newEmail)
+                    && await _dbContext._dbContext.Set<User>().AnyAsync(u => u.Id != userInDb.Id && u.Email == newEmail))
+                {
+                    throw new DeliveryCoreException(ErrorCodes.USER_ALREADY_EXISTS_CODE);
+                }
+
                 userInDb.FullName = updateUserDTO.FullName;
                 userInDb.Address = updateUserDTO.Address;
                 userInDb.PhoneNumber1 = updateUserDTO.PhoneNumber1;
@@ -244,11 +319,36 @@ namespace Application.Services
 
             var clientBase = (_configuration["Auth:ClientBaseUrl"] ?? "https://localhost:5001").TrimEnd('/');
             var resetLink = $"{clientBase}/users/reset-password?token={Uri.EscapeDataString(rawToken)}";
-            _logger.LogWarning(
-                "Password reset link for {Email} (expires in {Hours}h): {ResetLink}",
-                user.Email,
-                hours,
-                resetLink);
+
+            if (!_emailSender.IsConfigured)
+            {
+                // Never write a usable link to the log unless the owner asks for it.
+                if (_configuration.GetValue("Auth:LogResetLinks", false))
+                    _logger.LogWarning("Password reset link for {Email} (expires in {Hours}h): {ResetLink}", user.Email, hours, resetLink);
+                else
+                    _logger.LogWarning("Password reset requested for user {UserId}, but email is not configured (Smtp:Host, Smtp:From). An admin can set the password from the users page.", user.Id);
+                return;
+            }
+
+            // Sent in the background so the response time does not reveal whether the account exists.
+            var sender = _emailSender;
+            var logger = _logger;
+            var to = user.Email;
+            var userId = user.Id;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await sender.SendAsync(
+                        to,
+                        "إعادة تعيين كلمة المرور — GO Delivery",
+                        $"<div dir=\"rtl\" style=\"font-family:Tahoma,Arial,sans-serif;font-size:16px\"><p>وصلنا طلب لإعادة تعيين كلمة المرور لحسابك.</p><p><a href=\"{resetLink}\">اضغط هنا لاختيار كلمة مرور جديدة</a></p><p>الرابط صالح لمدة {hours} ساعة. إذا لم تطلب ذلك، تجاهل هذه الرسالة.</p></div>");
+                }
+                catch (Exception ex)
+                {
+                    logger.LogError(ex, "Password reset email failed for user {UserId}", userId);
+                }
+            });
         }
 
         public async Task ResetPasswordAsync(ResetPasswordDto dto)
@@ -286,14 +386,20 @@ namespace Application.Services
 
         public async Task<JwtTokenModel> Authenticate(UserLoginDto userLoginDto)
         {
+            if (_loginLimiter.IsBlocked(userLoginDto.Email))
+                throw new DeliveryCoreException(ErrorCodes.USER_LOGIN_LOCKED_CODE);
+
             User user = string.IsNullOrEmpty(userLoginDto.Email)
                 ? null
                 : (await _dbContext.GetAsync<User>(x => x.Email == userLoginDto.Email))?.FirstOrDefault();
 
             if (user is null || !IdentityHelpers.ValidatePassword(userLoginDto.Password, user.PasswordHash, user.PasswordSalt))
             {
+                _loginLimiter.RecordFailure(userLoginDto.Email);
                 throw new DeliveryCoreException(ErrorCodes.USER_NOT_FOUND_CODE);
             }
+
+            _loginLimiter.Reset(userLoginDto.Email);
 
             if (!user.IsActive)
             {
@@ -312,6 +418,18 @@ namespace Application.Services
             return GenerateToken(user);
         }
 
+        /// <summary>Admin gets every permission; Staff gets the assigned set (default set when empty).</summary>
+        public static List<string> EffectivePermissions(string role, string permissions)
+        {
+            if (string.Equals(role, Roles.Admin, StringComparison.OrdinalIgnoreCase))
+                return StaffPermissions.All.ToList();
+
+            var perms = StaffPermissions.Parse(permissions);
+            if (perms.Count == 0 && string.Equals(role, Roles.Staff, StringComparison.OrdinalIgnoreCase))
+                perms = StaffPermissions.DefaultStaff.ToList();
+            return perms;
+        }
+
         public JwtTokenModel GenerateToken(User user)
         {
             var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_configuration["Jwt:Key"]!));
@@ -324,15 +442,7 @@ namespace Application.Services
                 new Claim("UserId", user.Id.ToString()),
             };
 
-            // Admin gets every Staff permission claim; Staff gets assigned set.
-            var perms = string.Equals(user.Role, Roles.Admin, StringComparison.OrdinalIgnoreCase)
-                ? StaffPermissions.All.ToList()
-                : StaffPermissions.Parse(user.Permissions);
-
-            if (perms.Count == 0 && string.Equals(user.Role, Roles.Staff, StringComparison.OrdinalIgnoreCase))
-                perms = StaffPermissions.DefaultStaff.ToList();
-
-            foreach (var perm in perms)
+            foreach (var perm in EffectivePermissions(user.Role, user.Permissions))
                 claims.Add(new Claim(ClaimTypes.Role, perm));
 
             var currentDate = DateTime.Now;
